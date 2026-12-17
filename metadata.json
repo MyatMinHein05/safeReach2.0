@@ -1,0 +1,6 @@
+{
+  "name": "SafeReach — Personal Safety",
+  "description": "Offline-first personal safety web app with account login, Hold-to-SOS alerts, GPS lookup, emergency contacts, and incident history.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

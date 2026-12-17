@@ -1,0 +1,182 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'preferredLang',
+          'simulateNoData', 'useDemoCoords', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'phone', 'bloodType', 'medicalNote',
+          'preferredLang', 'simulateNoData', 'useDemoCoords', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 1 && data.email.size() <= 200
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 30))
+        && (!('bloodType' in data) || (data.bloodType is string && data.bloodType.size() <= 16))
+        && (!('medicalNote' in data) || (data.medicalNote is string && data.medicalNote.size() <= 300))
+        && data.preferredLang in ['en', 'my']
+        && data.simulateNoData is bool
+        && data.useDemoCoords is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmergencyContact(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'phone', 'relationship', 'isPrimary', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'phone', 'relationship', 'isPrimary', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 30
+        && data.relationship is string && data.relationship.size() <= 50
+        && data.isPrimary is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSosEvent(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'status', 'mode', 'locationLabel', 'smsPayload',
+          'contactPhone', 'escalated', 'durationSeconds', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'status', 'mode', 'latitude', 'longitude', 'locationLabel',
+          'smsPayload', 'contactPhone', 'escalated', 'durationSeconds',
+          'createdAt', 'updatedAt', 'resolvedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId)
+        && data.status in ['ACTIVE', 'RESOLVED']
+        && data.mode in ['ONLINE', 'SMS_ONLY']
+        && (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90))
+        && (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180))
+        && data.locationLabel is string && data.locationLabel.size() >= 1 && data.locationLabel.size() <= 160
+        && data.smsPayload is string && data.smsPayload.size() >= 1 && data.smsPayload.size() <= 200
+        && data.contactPhone is string && data.contactPhone.size() <= 30
+        && data.escalated is bool
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('resolvedAt' in data) || data.resolvedAt is timestamp);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'phone', 'bloodType', 'medicalNote',
+          'preferredLang', 'simulateNoData', 'useDemoCoords', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /contacts/{contactId} {
+        allow get: if isValidId(userId) && isValidId(contactId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(contactId)
+          && isOwner(userId)
+          && isValidEmergencyContact(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) && isValidId(contactId)
+          && isOwner(userId)
+          && isValidEmergencyContact(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'phone', 'relationship', 'isPrimary', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(contactId) && isOwner(userId);
+      }
+
+      match /sosEvents/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(eventId)
+          && isOwner(userId)
+          && isValidSosEvent(incoming(), userId)
+          && incoming().status == 'ACTIVE'
+          && !('resolvedAt' in incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isValidId(userId) && isValidId(eventId)
+          && isOwner(userId)
+          && existing().status != 'RESOLVED'
+          && isValidSosEvent(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              incoming().status == 'ACTIVE'
+              && !('resolvedAt' in incoming())
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'escalated', 'durationSeconds', 'updatedAt', 'locationLabel', 'latitude', 'longitude', 'smsPayload'
+              ])
+            )
+            ||
+            (
+              incoming().status == 'RESOLVED'
+              && incoming().resolvedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'escalated', 'durationSeconds', 'resolvedAt', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+      }
+    }
+  }
+}
